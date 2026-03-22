@@ -6,6 +6,7 @@ mod iso;
 mod utils;
 mod wim;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -343,6 +344,35 @@ fn log(app_weak: &slint::Weak<MainWindow>, msg: &str) {
     .ok();
 }
 
+/// Log to both the UI and a file.
+fn log_both(app_weak: &slint::Weak<MainWindow>, log_file: &Arc<Mutex<std::fs::File>>, msg: &str) {
+    log(app_weak, msg);
+    if let Ok(mut f) = log_file.lock() {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
+/// Create a log file in a `logs/` directory next to the executable.
+fn create_log_file() -> Option<Arc<Mutex<std::fs::File>>> {
+    let logs_dir = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("logs");
+    std::fs::create_dir_all(&logs_dir).ok()?;
+
+    let st = unsafe {
+        windows::Win32::System::SystemInformation::GetLocalTime()
+    };
+    let filename = format!(
+        "{:04}-{:02}-{:02}_{:02}-{:02}-{:02}.log",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+    );
+
+    let path = logs_dir.join(&filename);
+    let file = std::fs::File::create(&path).ok()?;
+    Some(Arc::new(Mutex::new(file)))
+}
+
 fn set_status(app_weak: &slint::Weak<MainWindow>, msg: &str) {
     let msg = msg.to_string();
     let weak = app_weak.clone();
@@ -434,9 +464,20 @@ fn run_build(
     keep_index: u32,
     app_weak: slint::Weak<MainWindow>,
 ) -> anyhow::Result<()> {
+    // Create log file for this build
+    let lf = create_log_file();
+    // Macro-like closure to log to both UI and file
+    let logb = |msg: &str| {
+        if let Some(ref f) = lf {
+            log_both(&app_weak, f, msg);
+        } else {
+            log(&app_weak, msg);
+        }
+    };
+
     if !elevation::is_elevated() {
-        log(&app_weak, "WARNING: Not running as Administrator. DISM operations will likely fail.");
-        log(&app_weak, "Please restart GrustyISOInjecter as Administrator.");
+        logb("WARNING: Not running as Administrator. DISM operations will likely fail.");
+        logb("Please restart GrustyISOInjecter as Administrator.");
     }
 
     let oscdimg = tools
@@ -446,10 +487,14 @@ fn run_build(
 
     utils::validate_iso(iso_path)?;
 
+    logb(&format!("Source ISO: {}", iso_path.display()));
+    logb(&format!("Output ISO: {}", output_path.display()));
+    logb(&format!("Selected edition index: {}", keep_index));
+
     // Create work directory
     let work_dir = utils::create_work_dir()?;
     let work_path = work_dir.path().to_path_buf();
-    log(&app_weak, &format!("Work directory: {}", work_path.display()));
+    logb(&format!("Work directory: {}", work_path.display()));
 
     // Step 1: Prepare drivers
     set_status(&app_weak, "Preparing drivers...");
@@ -457,30 +502,56 @@ fn run_build(
     let driver_list = drivers.lock().unwrap().clone();
     let mut all_driver_paths: Vec<PathBuf> = Vec::new();
 
+    let mut failed_drivers: Vec<String> = Vec::new();
     for drv in &driver_list {
-        log(&app_weak, &format!("Preparing driver: {}", drv.name));
-        let prepared = driver::prepare_driver(
+        logb(&format!("Preparing driver: {}", drv.name));
+        let build_log_weak = app_weak.clone();
+        let lf_clone = lf.clone();
+        match driver::prepare_driver(
             &drv.path,
             tools.seven_zip.as_deref(),
+            tools.innoextract.as_deref(),
             &work_path,
-        )?;
-        match prepared.driver_type {
-            driver::DriverType::Inf => {
-                if let Some(parent) = prepared.path.parent() {
-                    all_driver_paths.push(parent.to_path_buf());
+            &|msg| {
+                if let Some(ref f) = lf_clone {
+                    log_both(&build_log_weak, f, msg);
+                } else {
+                    log(&build_log_weak, msg);
                 }
-            }
-            driver::DriverType::Exe | driver::DriverType::Folder => {
-                for inf in &prepared.inf_files {
-                    if let Some(parent) = inf.parent() {
-                        all_driver_paths.push(parent.to_path_buf());
+            },
+        ) {
+            Ok(prepared) => {
+                match prepared.driver_type {
+                    driver::DriverType::Inf => {
+                        if let Some(parent) = prepared.path.parent() {
+                            all_driver_paths.push(parent.to_path_buf());
+                        }
+                    }
+                    driver::DriverType::Exe | driver::DriverType::Folder => {
+                        for inf in &prepared.inf_files {
+                            if let Some(parent) = inf.parent() {
+                                all_driver_paths.push(parent.to_path_buf());
+                            }
+                        }
                     }
                 }
+                logb(&format!(
+                    "  Found {} .inf file(s)",
+                    prepared.inf_files.len()
+                ));
+            }
+            Err(e) => {
+                logb(&format!("  ERROR processing {}: {:#}", drv.name, e));
+                failed_drivers.push(drv.name.clone());
             }
         }
-        log(&app_weak, &format!(
-            "  Found {} .inf file(s)",
-            prepared.inf_files.len()
+    }
+
+    if !failed_drivers.is_empty() {
+        logb(&format!(
+            "\nWARNING: {} driver(s) failed to process: {}",
+            failed_drivers.len(),
+            failed_drivers.join(", ")
         ));
     }
 
@@ -494,20 +565,25 @@ fn run_build(
     // Step 2: Mount and copy ISO
     set_status(&app_weak, "Mounting ISO...");
     set_progress(&app_weak, 0.10);
-    log(&app_weak, &format!("Mounting ISO: {}", iso_path.display()));
+    logb(&format!("Mounting ISO: {}", iso_path.display()));
     let mounted = iso::mount_iso(iso_path)?;
-    log(&app_weak, &format!("Mounted at: {}", mounted.display()));
+    logb(&format!("Mounted at: {}", mounted.display()));
 
     let iso_work = work_path.join("iso_contents");
     set_status(&app_weak, "Copying ISO contents...");
     set_progress(&app_weak, 0.15);
 
     let copy_weak = app_weak.clone();
+    let lf_copy = lf.clone();
     let copy_result = iso::copy_iso_contents(&mounted, &iso_work, &|msg| {
-        log(&copy_weak, msg);
+        if let Some(ref f) = lf_copy {
+            log_both(&copy_weak, f, msg);
+        } else {
+            log(&copy_weak, msg);
+        }
     });
 
-    log(&app_weak, "Unmounting source ISO...");
+    logb("Unmounting source ISO...");
     let _ = iso::unmount_iso(iso_path);
 
     copy_result?;
@@ -518,8 +594,6 @@ fn run_build(
         if let Ok(entries) = std::fs::read_dir(&sources_dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().to_lowercase();
-                // ei.cfg / pid.txt force a specific edition
-                // install*.clg are catalog files per-edition that are no longer needed
                 if name == "ei.cfg" || name == "pid.txt"
                     || (name.starts_with("install") && name.ends_with(".clg"))
                 {
@@ -533,8 +607,8 @@ fn run_build(
                         }
                     }
                     match std::fs::remove_file(&file_path) {
-                        Ok(()) => log(&app_weak, &format!("Removed {}", display_name)),
-                        Err(e) => log(&app_weak, &format!("WARNING: Failed to remove {}: {}", display_name, e)),
+                        Ok(()) => logb(&format!("Removed {}", display_name)),
+                        Err(e) => logb(&format!("WARNING: Failed to remove {}: {}", display_name, e)),
                     }
                 }
             }
@@ -546,50 +620,70 @@ fn run_build(
     // Step 3: Strip install.wim to selected edition only
     set_status(&app_weak, &format!("Stripping install.wim to index {}...", keep_index));
     let install_wim = iso::find_wim_file(&iso_work)?;
-    log(&app_weak, &format!("Found: {}", install_wim.display()));
+    logb(&format!("Found: {}", install_wim.display()));
 
     if install_wim.extension().and_then(|e| e.to_str()) == Some("esd") {
         anyhow::bail!("install.esd is not supported for driver injection. Please use an ISO with install.wim.");
     }
 
-    wim::cleanup_stale_mounts(&tools.dism, &|msg| log(&app_weak, msg));
+    let stale_weak = app_weak.clone();
+    let lf_stale = lf.clone();
+    wim::cleanup_stale_mounts(&tools.dism, &|msg| {
+        if let Some(ref f) = lf_stale {
+            log_both(&stale_weak, f, msg);
+        } else {
+            log(&stale_weak, msg);
+        }
+    });
 
     let strip_weak = app_weak.clone();
+    let lf_strip = lf.clone();
     wim::strip_to_single_index(&tools.dism, &install_wim, keep_index, &|msg| {
-        log(&strip_weak, msg);
+        if let Some(ref f) = lf_strip {
+            log_both(&strip_weak, f, msg);
+        } else {
+            log(&strip_weak, msg);
+        }
     })?;
 
     set_progress(&app_weak, 0.45);
 
     // Step 4: Inject drivers into the single remaining install.wim index
     set_status(&app_weak, "Injecting drivers into install.wim...");
-    log(&app_weak, "Injecting drivers into install.wim (single index)...");
+    logb("Injecting drivers into install.wim (single index)...");
 
     let inject_weak = app_weak.clone();
+    let lf_inject = lf.clone();
     wim::inject_drivers_single_index(
         &tools.dism,
         &install_wim,
         &all_driver_paths,
         &|msg| {
-            log(&inject_weak, msg);
+            if let Some(ref f) = lf_inject {
+                log_both(&inject_weak, f, msg);
+            } else {
+                log(&inject_weak, msg);
+            }
         },
     )?;
 
     set_progress(&app_weak, 0.80);
-    log(&app_weak, "boot.wim left untouched.");
+    logb("boot.wim left untouched.");
 
     // Step 5: Rebuild ISO
     set_status(&app_weak, "Rebuilding ISO...");
     let rebuild_weak = app_weak.clone();
+    let lf_rebuild = lf.clone();
     iso::rebuild_iso(&iso_work, output_path, oscdimg, &|msg| {
-        log(&rebuild_weak, msg);
+        if let Some(ref f) = lf_rebuild {
+            log_both(&rebuild_weak, f, msg);
+        } else {
+            log(&rebuild_weak, msg);
+        }
     })?;
     set_progress(&app_weak, 1.0);
 
-    log(
-        &app_weak,
-        &format!("\nDone! Output ISO: {}", output_path.display()),
-    );
+    logb(&format!("\nDone! Output ISO: {}", output_path.display()));
 
     Ok(())
 }

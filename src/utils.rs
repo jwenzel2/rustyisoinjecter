@@ -6,6 +6,7 @@ pub struct ToolPaths {
     pub dism: PathBuf,
     pub oscdimg: Option<PathBuf>,
     pub seven_zip: Option<PathBuf>,
+    pub innoextract: Option<PathBuf>,
 }
 
 impl ToolPaths {
@@ -14,6 +15,7 @@ impl ToolPaths {
             dism: find_dism(),
             oscdimg: find_oscdimg(),
             seven_zip: find_7zip(),
+            innoextract: find_innoextract(),
         }
     }
 
@@ -24,6 +26,9 @@ impl ToolPaths {
         }
         if self.seven_zip.is_none() {
             missing.push("7-Zip (needed for .exe driver extraction)");
+        }
+        if self.innoextract.is_none() {
+            missing.push("innoextract (needed for Inno Setup driver installers)");
         }
         if missing.is_empty() {
             String::new()
@@ -64,6 +69,27 @@ fn find_7zip() -> Option<PathBuf> {
         }
     }
     which_in_path("7z.exe")
+}
+
+fn find_innoextract() -> Option<PathBuf> {
+    // Check common winget install location
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let winget_path = PathBuf::from(&local_app_data)
+            .join(r"Microsoft\WinGet\Packages");
+        if winget_path.exists() {
+            // Search for innoextract.exe under the winget packages dir
+            for entry in walkdir::WalkDir::new(&winget_path)
+                .max_depth(3)
+                .into_iter()
+                .filter_map(|e| e.ok())
+            {
+                if entry.file_name().to_str() == Some("innoextract.exe") {
+                    return Some(entry.path().to_path_buf());
+                }
+            }
+        }
+    }
+    which_in_path("innoextract.exe")
 }
 
 fn which_in_path(name: &str) -> Option<PathBuf> {

@@ -77,10 +77,11 @@ component DarkButton inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "GrustyISOInjecter";
+    icon: @image-url("../assets/icon.png");
     min-width: 720px;
     min-height: 620px;
     preferred-width: 800px;
-    preferred-height: 700px;
+    preferred-height: root.iso-analyzed ? 780px : 700px;
     background: #1a1a1a;
 
     // Properties
@@ -359,13 +360,12 @@ export component MainWindow inherits Window {
                             clicked => { root.browse-driver(); }
                         }
 
-                        // Driver list
-                        if root.drivers.length > 0 : Rectangle {
+                        // Driver list — scrollable when more than 2 entries
+                        if root.drivers.length > 0 && root.drivers.length <= 2 : Rectangle {
                             border-radius: 4px;
                             background: #252525;
                             border-color: #3a3a3a;
                             border-width: 1px;
-                            min-height: 40px;
 
                             VerticalLayout {
                                 padding: 6px;
@@ -383,7 +383,6 @@ export component MainWindow inherits Window {
                                         padding-right: 4px;
                                         spacing: 8px;
 
-                                        // Type badge
                                         VerticalLayout {
                                             alignment: center;
                                             Rectangle {
@@ -406,7 +405,6 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
-                                        // Name
                                         VerticalLayout {
                                             alignment: center;
                                             horizontal-stretch: 1;
@@ -418,14 +416,13 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
-                                        // Remove button
                                         VerticalLayout {
                                             alignment: center;
-                                            remove-btn := Rectangle {
+                                            Rectangle {
                                                 width: 24px;
                                                 height: 24px;
                                                 border-radius: 4px;
-                                                background: remove-touch.has-hover ? #4a2020 : transparent;
+                                                background: remove-touch1.has-hover ? #4a2020 : transparent;
 
                                                 VerticalLayout {
                                                     alignment: center;
@@ -435,9 +432,105 @@ export component MainWindow inherits Window {
                                                     }
                                                 }
 
-                                                remove-touch := TouchArea {
+                                                remove-touch1 := TouchArea {
                                                     enabled: !root.building;
                                                     clicked => { root.remove-driver(idx); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.drivers.length > 2 : Rectangle {
+                            border-radius: 4px;
+                            background: #252525;
+                            border-color: #3a3a3a;
+                            border-width: 1px;
+                            height: 116px;
+
+                            HorizontalLayout {
+                                Text {
+                                    text: "  " + root.drivers.length + " drivers";
+                                    color: #888888;
+                                    font-size: 10px;
+                                    vertical-alignment: top;
+                                    width: 0px;
+                                    height: 0px;
+                                }
+                            }
+
+                            ScrollView {
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 4px;
+
+                                    for driver[idx] in root.drivers : Rectangle {
+                                        height: 32px;
+                                        border-radius: 4px;
+                                        background: #333333;
+                                        border-color: #444444;
+                                        border-width: 1px;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 4px;
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 36px;
+                                                    height: 20px;
+                                                    border-radius: 3px;
+                                                    background: driver.driver-type == "inf" ? #1b3a1b : driver.driver-type == "exe" ? #3a2a10 : #152a3a;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        HorizontalLayout {
+                                                            alignment: center;
+                                                            Text {
+                                                                text: driver.driver-type;
+                                                                font-size: 10px;
+                                                                font-weight: 600;
+                                                                color: driver.driver-type == "inf" ? #66bb6a : driver.driver-type == "exe" ? #ffb74d : #64b5f6;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 1;
+                                                Text {
+                                                    text: driver.name;
+                                                    font-size: 12px;
+                                                    color: #cccccc;
+                                                    overflow: elide;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    width: 24px;
+                                                    height: 24px;
+                                                    border-radius: 4px;
+                                                    background: remove-touch2.has-hover ? #4a2020 : transparent;
+
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        HorizontalLayout {
+                                                            alignment: center;
+                                                            Text { text: "\u{00d7}"; font-size: 16px; color: #ff6666; }
+                                                        }
+                                                    }
+
+                                                    remove-touch2 := TouchArea {
+                                                        enabled: !root.building;
+                                                        clicked => { root.remove-driver(idx); }
+                                                    }
                                                 }
                                             }
                                         }
@@ -638,7 +731,7 @@ export component MainWindow inherits Window {
             border-color: #333333;
             border-width: 1px;
 
-            ScrollView {
+            log-flick := Flickable {
                 VerticalLayout {
                     padding: 10px;
                     Text {
@@ -647,6 +740,16 @@ export component MainWindow inherits Window {
                         font-size: 11px;
                         font-family: "Cascadia Mono, Consolas, monospace";
                         wrap: word-wrap;
+                    }
+                }
+            }
+
+            Timer {
+                interval: 150ms;
+                running: root.building || root.analyzing;
+                triggered => {
+                    if log-flick.viewport-height > log-flick.height {
+                        log-flick.viewport-y = -(log-flick.viewport-height - log-flick.height);
                     }
                 }
             }
