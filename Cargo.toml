@@ -1,0 +1,23 @@
+[package]
+name = "rustyisoinjector"
+version = "0.1.0"
+edition = "2021"
+description = "Windows 11 ISO driver injector"
+
+[dependencies]
+slint = "1.9"
+tempfile = "3"
+walkdir = "2"
+anyhow = "1"
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Threading",
+] }
+rfd = "0.15"
+
+[build-dependencies]
+slint-build = "1.9"
+winresource = "0.1"

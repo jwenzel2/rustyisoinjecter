@@ -1,0 +1,655 @@
+import { ProgressIndicator, ScrollView, ComboBox } from "std-widgets.slint";
+
+export struct DriverEntry {
+    name: string,
+    path: string,
+    driver_type: string, // "inf", "exe", "folder"
+}
+
+// Animated spinner component
+component Spinner inherits Rectangle {
+    in property <bool> active: false;
+    in property <length> size: 20px;
+    property <int> tick: 0;
+
+    width: root.size;
+    height: root.size;
+
+    timer := Timer {
+        interval: 120ms;
+        running: root.active;
+        triggered => {
+            root.tick = root.tick >= 7 ? 0 : root.tick + 1;
+        }
+    }
+
+    for i in 8 : Rectangle {
+        x: root.size / 2 - 2.5px + cos(i * 45deg) * (root.size / 2 - 3px);
+        y: root.size / 2 - 2.5px + sin(i * 45deg) * (root.size / 2 - 3px);
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: #0078d4;
+        opacity: root.active ? (mod(root.tick - i + 8, 8) < 3 ? 1.0 - mod(root.tick - i + 8, 8) * 0.3 : 0.15) : 0.0;
+    }
+}
+
+// Custom button with explicit text rendering
+component DarkButton inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> enabled: true;
+    in property <bool> primary: false;
+    callback clicked();
+
+    min-width: 80px;
+    height: 34px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: root.enabled ? (root.primary ? #0078d4 : #555555) : #3a3a3a;
+    background: !root.enabled ? #2a2a2a :
+                touch.pressed ? (root.primary ? #005a9e : #3a3a3a) :
+                touch.has-hover ? (root.primary ? #1a86d9 : #454545) :
+                (root.primary ? #0078d4 : #383838);
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.label;
+                color: !root.enabled ? #666666 : (root.primary ? white : #e0e0e0);
+                font-size: 13px;
+                font-weight: root.primary ? 600 : 400;
+                horizontal-alignment: center;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "GrustyISOInjecter";
+    min-width: 720px;
+    min-height: 620px;
+    preferred-width: 800px;
+    preferred-height: 700px;
+    background: #1a1a1a;
+
+    // Properties
+    in-out property <string> iso-path: "";
+    in-out property <string> output-path: "";
+    in-out property <[DriverEntry]> drivers: [];
+    in-out property <float> progress: 0.0;
+    in-out property <string> status-text: "Ready";
+    in-out property <string> log-text: "";
+    in-out property <bool> building: false;
+    in-out property <bool> log-visible: false;
+    in-out property <string> tool-status: "";
+    in-out property <bool> analyzing: false;
+    in-out property <bool> iso-analyzed: false;
+    in-out property <[string]> edition-list: [];
+    in-out property <int> selected-edition-index: -1;
+    in-out property <string> edition-info: "";
+
+    // Callbacks
+    callback browse-iso();
+    callback browse-driver();
+    callback browse-output();
+    callback remove-driver(int);
+    callback start-build();
+    callback toggle-log();
+    callback analyze-iso();
+    callback edition-selected(int);
+
+    VerticalLayout {
+        padding: 0px;
+        spacing: 0px;
+
+        // Title bar
+        Rectangle {
+            height: 56px;
+            background: #0078d4;
+
+            HorizontalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                alignment: start;
+                spacing: 12px;
+
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: "GrustyISOInjecter";
+                        color: white;
+                        font-size: 18px;
+                        font-weight: 600;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: "Windows ISO Driver Injector";
+                        color: #cce4f7;
+                        font-size: 12px;
+                    }
+                }
+            }
+        }
+
+        // Tool status bar (if tools missing)
+        if root.tool-status != "" : Rectangle {
+            background: #4a3800;
+            border-color: #665200;
+            border-width: 1px;
+
+            VerticalLayout {
+                padding-top: 8px;
+                padding-bottom: 8px;
+                padding-left: 16px;
+                padding-right: 16px;
+
+                Text {
+                    text: root.tool-status;
+                    color: #ffd966;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        // Main content
+        ScrollView {
+            VerticalLayout {
+                padding: 20px;
+                spacing: 16px;
+
+                // Step 1: Select ISO
+                Rectangle {
+                    border-radius: 8px;
+                    background: #2d2d2d;
+                    border-color: #3d3d3d;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 14px;
+                                background: #0078d4;
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Text { text: "1"; color: white; font-size: 14px; font-weight: 700; }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: "Select Windows ISO"; font-size: 16px; font-weight: 600; color: #e0e0e0; }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 36px;
+                                border-radius: 4px;
+                                background: #1e1e1e;
+                                border-color: #3d3d3d;
+                                border-width: 1px;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    alignment: start;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Text {
+                                            text: root.iso-path == "" ? "No ISO selected..." : root.iso-path;
+                                            color: root.iso-path == "" ? #666666 : #cccccc;
+                                            font-size: 13px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+
+                            DarkButton {
+                                label: "Browse...";
+                                enabled: !root.building && !root.analyzing;
+                                clicked => { root.browse-iso(); }
+                            }
+                        }
+
+                        // Analyze button
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            if !root.analyzing : DarkButton {
+                                label: "Analyze ISO";
+                                primary: true;
+                                enabled: root.iso-path != "" && !root.building;
+                                clicked => { root.analyze-iso(); }
+                            }
+
+                            if root.analyzing : Rectangle {
+                                height: 34px;
+                                border-radius: 5px;
+                                background: #1a3d5c;
+                                border-color: #0078d4;
+                                border-width: 1px;
+                                min-width: 160px;
+
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Spinner { active: true; size: 18px; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Text {
+                                            text: "Analyzing...";
+                                            color: #4da6ff;
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Edition selector (shown after analysis)
+                        if root.iso-analyzed : Rectangle {
+                            border-radius: 6px;
+                            background: #252525;
+                            border-color: #3a3a3a;
+                            border-width: 1px;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+
+                                Text {
+                                    text: "Select Windows Edition:";
+                                    color: #b0b0b0;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                }
+
+                                edition-combo := ComboBox {
+                                    model: root.edition-list;
+                                    current-index: root.selected-edition-index;
+                                    selected(value) => {
+                                        root.edition-selected(self.current-index);
+                                    }
+                                }
+
+                                if root.edition-info != "" : Text {
+                                    text: root.edition-info;
+                                    color: #80b0d0;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Step 2: Add Drivers
+                Rectangle {
+                    border-radius: 8px;
+                    background: #2d2d2d;
+                    border-color: #3d3d3d;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 14px;
+                                background: #0078d4;
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Text { text: "2"; color: white; font-size: 14px; font-weight: 700; }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: "Add Drivers"; font-size: 16px; font-weight: 600; color: #e0e0e0; }
+                            }
+                        }
+
+                        Text {
+                            text: "Add .inf driver files, driver installer .exe files, or folders containing drivers.";
+                            color: #999999;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        DarkButton {
+                            label: "Add Driver...";
+                            enabled: !root.building;
+                            clicked => { root.browse-driver(); }
+                        }
+
+                        // Driver list
+                        if root.drivers.length > 0 : Rectangle {
+                            border-radius: 4px;
+                            background: #252525;
+                            border-color: #3a3a3a;
+                            border-width: 1px;
+                            min-height: 40px;
+
+                            VerticalLayout {
+                                padding: 6px;
+                                spacing: 4px;
+
+                                for driver[idx] in root.drivers : Rectangle {
+                                    height: 32px;
+                                    border-radius: 4px;
+                                    background: #333333;
+                                    border-color: #444444;
+                                    border-width: 1px;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 4px;
+                                        spacing: 8px;
+
+                                        // Type badge
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 36px;
+                                                height: 20px;
+                                                border-radius: 3px;
+                                                background: driver.driver-type == "inf" ? #1b3a1b : driver.driver-type == "exe" ? #3a2a10 : #152a3a;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    HorizontalLayout {
+                                                        alignment: center;
+                                                        Text {
+                                                            text: driver.driver-type;
+                                                            font-size: 10px;
+                                                            font-weight: 600;
+                                                            color: driver.driver-type == "inf" ? #66bb6a : driver.driver-type == "exe" ? #ffb74d : #64b5f6;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Name
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            Text {
+                                                text: driver.name;
+                                                font-size: 12px;
+                                                color: #cccccc;
+                                                overflow: elide;
+                                            }
+                                        }
+
+                                        // Remove button
+                                        VerticalLayout {
+                                            alignment: center;
+                                            remove-btn := Rectangle {
+                                                width: 24px;
+                                                height: 24px;
+                                                border-radius: 4px;
+                                                background: remove-touch.has-hover ? #4a2020 : transparent;
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    HorizontalLayout {
+                                                        alignment: center;
+                                                        Text { text: "\u{00d7}"; font-size: 16px; color: #ff6666; }
+                                                    }
+                                                }
+
+                                                remove-touch := TouchArea {
+                                                    enabled: !root.building;
+                                                    clicked => { root.remove-driver(idx); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.drivers.length == 0 : Text {
+                            text: "No drivers added yet.";
+                            color: #666666;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                // Step 3: Build
+                Rectangle {
+                    border-radius: 8px;
+                    background: #2d2d2d;
+                    border-color: #3d3d3d;
+                    border-width: 1px;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: 8px;
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 14px;
+                                background: #0078d4;
+                                VerticalLayout {
+                                    alignment: center;
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        Text { text: "3"; color: white; font-size: 14px; font-weight: 700; }
+                                    }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: "Build ISO"; font-size: 16px; font-weight: 600; color: #e0e0e0; }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 36px;
+                                border-radius: 4px;
+                                background: #1e1e1e;
+                                border-color: #3d3d3d;
+                                border-width: 1px;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    alignment: start;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Text {
+                                            text: root.output-path == "" ? "Select output location..." : root.output-path;
+                                            color: root.output-path == "" ? #666666 : #cccccc;
+                                            font-size: 13px;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+                            }
+
+                            DarkButton {
+                                label: "Save As...";
+                                enabled: !root.building;
+                                clicked => { root.browse-output(); }
+                            }
+                        }
+
+                        if !root.building : DarkButton {
+                            label: "Build ISO";
+                            primary: true;
+                            enabled: root.iso-path != "" && root.drivers.length > 0 && root.output-path != "" && root.iso-analyzed && root.selected-edition-index >= 0;
+                            clicked => { root.start-build(); }
+                        }
+
+                        if root.building : Rectangle {
+                            height: 40px;
+                            border-radius: 5px;
+                            background: #1a3d5c;
+                            border-color: #0078d4;
+                            border-width: 1px;
+
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 10px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Spinner {
+                                        active: true;
+                                        size: 22px;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text {
+                                        text: "Building ISO...";
+                                        color: #4da6ff;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Spacer
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // Progress and status bar
+        Rectangle {
+            height: root.building || root.analyzing ? 60px : 36px;
+            background: #252525;
+            border-color: #3d3d3d;
+            border-width: 1px;
+
+            VerticalLayout {
+                padding: 8px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 6px;
+
+                if root.building : ProgressIndicator {
+                    height: 4px;
+                    progress: root.progress;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    if root.building || root.analyzing : VerticalLayout {
+                        alignment: center;
+                        Spinner {
+                            active: true;
+                            size: 16px;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Text {
+                            text: root.status-text;
+                            font-size: 12px;
+                            color: root.building || root.analyzing ? #4da6ff : #999999;
+                            overflow: elide;
+                        }
+                    }
+
+                    log-toggle := Rectangle {
+                        width: 70px;
+                        height: 24px;
+                        border-radius: 4px;
+                        background: log-touch.has-hover ? #333333 : transparent;
+
+                        VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                alignment: center;
+                                Text {
+                                    text: root.log-visible ? "Hide Log" : "Show Log";
+                                    font-size: 11px;
+                                    color: #4da6ff;
+                                }
+                            }
+                        }
+
+                        log-touch := TouchArea {
+                            clicked => { root.toggle-log(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Log panel
+        if root.log-visible : Rectangle {
+            height: 180px;
+            background: #111111;
+            border-color: #333333;
+            border-width: 1px;
+
+            ScrollView {
+                VerticalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.log-text;
+                        color: #b0b0b0;
+                        font-size: 11px;
+                        font-family: "Cascadia Mono, Consolas, monospace";
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
